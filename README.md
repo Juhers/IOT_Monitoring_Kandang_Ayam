@@ -1,4 +1,4 @@
-# 🐔 Kandang Ayam Pintar (Smart Kandang Ayam / Close House)
+# Kandang Ayam Pintar (Smart Kandang Ayam / Close House)
 
 Sistem monitoring dan kontrol kandang ayam tertutup (*close house*) berbasis **ESP32**.
 Sensor membaca suhu, kelembapan, amonia, dan level tangki; data dikirim ke server lalu
@@ -199,7 +199,3 @@ ESP32 (Arduino), PHP 8, MySQL/MariaDB, HTML/CSS/JavaScript, Three.js r128, Chart
 ## Pengembang
 
 M. Zuhayr Ramadhan, D-4 Teknik Mekatronika, Politeknik Negeri Ujung Pandang.
-
-## Lisensi
-
-Tambahkan lisensi sesuai kebutuhan (mis. MIT) di file `LICENSE`.
