@@ -1,0 +1,95 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="light dark">
+  <meta name="theme-color" content="#f3f7fd">
+  <title>Kandang Ayam Pintar</title>
+  <link rel="stylesheet" href="assets/css/style.css">
+</head>
+<body>
+  <header class="topbar">
+    <div class="brand">
+      <img id="campus-logo" class="logo" alt="Logo kampus" width="46" height="46">
+      <div class="brand-text"><h1 data-i18n="app_title">Kandang Ayam Pintar</h1><p id="campus-name" class="campus"></p></div>
+    </div>
+    <div class="top-tools">
+      <button id="btn-lang" class="tool" type="button"><span id="lang-ico" class="ico-wrap"></span><span id="lang-label">EN</span></button>
+      <button id="btn-theme" class="tool" type="button"><span id="theme-ico" class="ico-wrap"></span></button>
+    </div>
+    <div class="top-status">
+      <span id="mock-tag" class="mock-tag" data-i18n="mock" hidden>Data contoh</span>
+      <span id="conn" class="conn" data-online="unknown"><i class="dot"></i><b id="conn-text" data-i18n="connecting">Menghubungkan</b></span>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" role="alert" hidden>Koneksi ke server terputus</div>
+
+  <main>
+    <section class="summary" aria-live="polite">
+      <div class="sum" data-k="normal"><b id="sum-normal">0</b><span data-i18n="sum_normal">Normal</span></div>
+      <div class="sum" data-k="warning"><b id="sum-warning">0</b><span data-i18n="sum_warning">Peringatan</span></div>
+      <div class="sum" data-k="critical"><b id="sum-critical">0</b><span data-i18n="sum_critical">Kritis</span></div>
+      <div class="sum" data-k="offline"><b id="sum-offline">0</b><span data-i18n="sum_offline">Offline</span></div>
+    </section>
+    <section class="main-grid">
+      <div id="scene-wrap" class="scene-wrap">
+        <div id="scene" class="scene"></div>
+        <div id="overlay" class="overlay"></div>
+        <div class="scene-tools"><span class="hint" data-i18n="hint3d"></span><button id="btn-full" class="tool sm" type="button" aria-label="Fullscreen"></button></div>
+      </div>
+      <aside class="sensor-panel" aria-label="Ringkasan sensor">
+        <div id="cards" class="cards"></div>
+      </aside>
+    </section>
+
+    <section id="chart-panel" class="panel">
+      <div class="panel-head">
+        <h2 data-i18n="chart_title">Grafik riwayat</h2>
+        <div class="controls">
+          <label class="sr-only" for="sensor-select" data-i18n="pick_sensor">Pilih sensor</label>
+          <select id="sensor-select"></select>
+          <div id="range-group" class="seg" role="group" data-i18n-aria="range" aria-label="Rentang waktu">
+            <button type="button" data-range="1h" aria-pressed="true" data-i18n="r1h">1 jam</button>
+            <button type="button" data-range="6h" aria-pressed="false" data-i18n="r6h">6 jam</button>
+            <button type="button" data-range="24h" aria-pressed="false" data-i18n="r24h">24 jam</button>
+            <button type="button" data-range="7d" aria-pressed="false" data-i18n="r7d">7 hari</button>
+          </div>
+        </div>
+      </div>
+      <div class="chart-box"><canvas id="history-chart"></canvas></div>
+    </section>
+
+    <section class="panel">
+      <div class="panel-head">
+        <h2 data-i18n="alert_title">Riwayat alert</h2>
+        <div id="alert-filter" class="seg" role="group" data-i18n-aria="filter" aria-label="Filter alert">
+          <button type="button" data-status="all" aria-pressed="true" data-i18n="f_all">Semua</button>
+          <button type="button" data-status="open" aria-pressed="false" data-i18n="f_open">Aktif</button>
+          <button type="button" data-status="resolved" aria-pressed="false" data-i18n="f_resolved">Selesai</button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="alerts">
+          <thead>
+            <tr><th data-i18n="th_time">Waktu</th><th data-i18n="th_sensor">Sensor</th><th data-i18n="th_sev">Tingkat</th><th data-i18n="th_msg">Pesan</th><th data-i18n="th_status">Status</th><th data-i18n="th_done">Selesai</th></tr>
+          </thead>
+          <tbody id="alert-body"><tr><td colspan="6" class="empty" data-i18n="loading_alerts">Memuat alert</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+  <footer class="foot"><b id="foot-campus"></b><span data-i18n="footer"></span></footer>
+
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+  <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
+  <script src="assets/js/config.js"></script>
+  <script src="assets/js/prefs.js"></script>
+  <script src="assets/js/api.js"></script>
+  <script src="assets/js/scene3d.js"></script>
+  <script src="assets/js/callouts.js"></script>
+  <script src="assets/js/charts.js"></script>
+  <script src="assets/js/app.js"></script>
+</body>
+</html>
