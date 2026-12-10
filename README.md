@@ -4,7 +4,7 @@ Sistem monitoring dan kontrol kandang ayam tertutup (*close house*) berbasis **E
 Sensor membaca suhu, kelembapan, amonia, dan level tangki; data dikirim ke server lalu
 ditampilkan pada dashboard web dengan **visual 3D**, grafik riwayat, dan **notifikasi Telegram**.
 
-> 🔗 **Demo online:** `https://USERNAME.github.io/NAMA-REPO/`
+> 🔗 **Demo online:** `https://juhers.github.io/IOT_Monitoring_Kandang_Ayam/`
 > (demo statis dengan data simulasi, lihat bagian [Dua versi](#dua-versi-di-repositori-ini))
 
 ---
