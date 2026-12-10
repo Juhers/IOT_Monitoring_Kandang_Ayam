@@ -1,5 +1,6 @@
 /**
- * Modul B6: Visualisasi 3D Realistis Kandang Ayam Close House (Three.js r128 global THREE)
+ * Modul B6: Visualisasi 3D Realistis Kandang Ayam Petelur Close House (Three.js r128 global THREE)
+ * Kandang baterai bertingkat: tiap ayam menempati ruang sangkar sendiri (1 ruang = 1 ayam).
  * Kontrak: window.Kandang_Ayam3D (Bagian 9, 10, dan 11)
  * Tanpa ES module import, tanpa fetch/API eksternal.
  */
@@ -52,7 +53,12 @@
 
     // Koleksi objek dinamis
     markers: {},           // { [sensorKey]: { group, coreMesh, ringMesh, haloMesh } }
-    chickens: [],          // daftar ayam multi-part & parameter perilaku
+    hens: [],              // data tiap ayam petelur (1 ruang sangkar = 1 ayam)
+    henBodyMesh: null,     // InstancedMesh badan ayam
+    henHeadMesh: null,     // InstancedMesh kepala ayam (dianimasikan terpisah)
+    eggMesh: null,         // InstancedMesh telur
+    henStress: 0,          // 0..1, naik saat suhu warning/critical (ayam terengah)
+    cageStats: null,       // ringkasan jumlah ruang/ayam
     fanBladesGroup: null,
     fanLouvers: [],        // bilah shutter louver luar kipas
     fanSpeedPct: 0,
@@ -104,9 +110,9 @@
   // ===========================================================================
 
   /**
-   * Membuat peta warna & bump map sekam padi (litter) lantai kandang
+   * Membuat peta warna & bump map lantai beton kandang baterai (dengan sambungan 1 m)
    */
-  function createLitterTextures() {
+  function createConcreteTextures() {
     var size = 256;
     var colorCanvas = document.createElement('canvas');
     colorCanvas.width = size;
@@ -118,34 +124,31 @@
     bumpCanvas.height = size;
     var bCtx = bumpCanvas.getContext('2d');
 
-    cCtx.fillStyle = '#b99c72';
+    cCtx.fillStyle = '#aab2bd';
     cCtx.fillRect(0, 0, size, size);
-
     bCtx.fillStyle = '#808080';
     bCtx.fillRect(0, 0, size, size);
 
-    var huskColors = ['#cbb087', '#a6875c', '#d8c29d', '#94764c', '#c3a476'];
-    for (var i = 0; i < 2400; i++) {
-      var x = (i * 97 + Math.floor(i / 32) * 13) % size;
-      var y = (i * 53 + Math.floor(i / 16) * 29) % size;
-      var angle = ((i * 37) % 360) * (Math.PI / 180);
-      var len = 3 + (i % 5);
-
-      cCtx.save();
-      cCtx.translate(x, y);
-      cCtx.rotate(angle);
-      cCtx.fillStyle = huskColors[i % huskColors.length];
-      cCtx.fillRect(-len * 0.5, -0.8, len, 1.6);
-      cCtx.restore();
-
-      bCtx.save();
-      bCtx.translate(x, y);
-      bCtx.rotate(angle);
-      var shade = 95 + (i % 135);
+    // Bintik-bintik agregat beton (deterministik, tanpa Math.random)
+    var speck = ['rgba(255,255,255,0.20)', 'rgba(71,85,105,0.18)', 'rgba(148,163,184,0.30)', 'rgba(30,41,59,0.12)'];
+    for (var i = 0; i < 3200; i++) {
+      var x = (i * 97 + Math.floor(i / 29) * 13) % size;
+      var y = (i * 53 + Math.floor(i / 17) * 31) % size;
+      var r = 0.6 + (i % 4) * 0.45;
+      cCtx.fillStyle = speck[i % speck.length];
+      cCtx.fillRect(x, y, r, r);
+      var shade = 90 + ((i * 7) % 90);
       bCtx.fillStyle = 'rgb(' + shade + ',' + shade + ',' + shade + ')';
-      bCtx.fillRect(-len * 0.5, -0.9, len, 1.8);
-      bCtx.restore();
+      bCtx.fillRect(x, y, r, r);
     }
+
+    // Garis sambungan (expansion joint) pada tepi tiap ubin 1 m
+    cCtx.fillStyle = 'rgba(51,65,85,0.55)';
+    cCtx.fillRect(0, 0, size, 2);
+    cCtx.fillRect(0, 0, 2, size);
+    bCtx.fillStyle = '#2a2a2a';
+    bCtx.fillRect(0, 0, size, 2);
+    bCtx.fillRect(0, 0, 2, size);
 
     var map = new THREE.CanvasTexture(colorCanvas);
     map.wrapS = THREE.RepeatWrapping;
@@ -320,14 +323,14 @@
     rightCurb.receiveShadow = true;
     coopGroup.add(rightCurb);
 
-    // 2. Lantai sekam padi realistis (12 x 5 m pada y = 0)
-    var litterTex = createLitterTextures();
+    // 2. Lantai beton kandang baterai (12 x 5 m pada y = 0)
+    var litterTex = createConcreteTextures();
     var floorGeo = new THREE.PlaneGeometry(11.92, 4.92);
     var floorMat = new THREE.MeshStandardMaterial({
       map: litterTex.map,
       bumpMap: litterTex.bumpMap,
-      bumpScale: 0.025,
-      roughness: 0.94,
+      bumpScale: 0.012,
+      roughness: 0.9,
       metalness: 0.0
     });
     var floorMesh = new THREE.Mesh(floorGeo, floorMat);
@@ -632,230 +635,45 @@
     gableRight.position.set(6.0, 3.02, 0);
     coopGroup.add(gableRight);
 
-    // 8. Lampu LED Kandang Gantung (4 titik terpasang di balok tengah y=2.97, z=0)
+    // 8. Lampu LED Kandang Gantung (8 titik di atas lorong kiri & kanan blok sangkar, y = 2.97)
     var lampXs = [-4.2, -1.4, 1.4, 4.2];
+    var lampZs = [-1.05, 1.05];
     var bulbMat = new THREE.MeshStandardMaterial({
       color: 0xfef9c3,
       emissive: 0xfef08a,
       emissiveIntensity: 1.4,
       roughness: 0.2
     });
-    for (var li = 0; li < lampXs.length; li++) {
-      var lx = lampXs[li];
+    for (var lzi = 0; lzi < lampZs.length; lzi++) {
+      var lz = lampZs[lzi];
+      for (var li = 0; li < lampXs.length; li++) {
+        var lx = lampXs[li];
 
-      var ceilingBox = new THREE.Mesh(
-        new THREE.BoxGeometry(0.11, 0.075, 0.11),
-        darkSteelMat
-      );
-      ceilingBox.position.set(lx, 2.96, 0);
-      coopGroup.add(ceilingBox);
+        var ceilingBox = new THREE.Mesh(
+          new THREE.BoxGeometry(0.11, 0.075, 0.11),
+          darkSteelMat
+        );
+        ceilingBox.position.set(lx, 2.96, lz);
+        coopGroup.add(ceilingBox);
 
-      var cord = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.28, 8), darkSteelMat);
-      cord.position.set(lx, 2.80, 0);
-      coopGroup.add(cord);
+        var cord = new THREE.Mesh(new THREE.CylinderGeometry(0.012, 0.012, 0.28, 8), darkSteelMat);
+        cord.position.set(lx, 2.80, lz);
+        coopGroup.add(cord);
 
-      var shade = new THREE.Mesh(
-        new THREE.ConeGeometry(0.15, 0.08, 16, 1, true),
-        steelMat
-      );
-      shade.position.set(lx, 2.66, 0);
-      coopGroup.add(shade);
-
-      var bulb = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 10), bulbMat);
-      bulb.position.set(lx, 2.61, 0);
-      coopGroup.add(bulb);
-    }
-
-    // 9. Jalur Pakan Otomatis (Pan Feeder Line) & Nipple Drinker Line (Layer 1 & 2 Terhubung)
-    buildFeedingAndDrinkingLines(coopGroup, steelMat, darkSteelMat, shadowTex);
-
-    scene.add(coopGroup);
-  }
-
-  /**
-   * Membangun jalur tempat pakan bundar (pan feeder) & 2 jalur pipa minum (nipple drinker)
-   * yang saling terhubung melalui pipa manifold melintang di kedua ujung + gantungan ke atap
-   */
-  function buildFeedingAndDrinkingLines(parent, steelMat, darkSteelMat, shadowTex) {
-    var pvcWhiteMat = new THREE.MeshStandardMaterial({
-      color: 0xf1f5f9,
-      roughness: 0.35,
-      metalness: 0.05
-    });
-    var pvcFittingMat = new THREE.MeshStandardMaterial({
-      color: 0xcbd5e1,
-      roughness: 0.35,
-      metalness: 0.15
-    });
-    var panRedMat = new THREE.MeshStandardMaterial({
-      color: 0xdc2626,
-      roughness: 0.45
-    });
-    var panYellowMat = new THREE.MeshStandardMaterial({
-      color: 0xfacc15,
-      roughness: 0.45
-    });
-
-    // Jalur Pan Feeder utama di tengah (z = 0, x = -4.8 .. +4.8, y = 0.34)
-    var feederPipe = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.025, 0.025, 9.6, 10),
-      steelMat
-    );
-    feederPipe.rotation.z = Math.PI / 2;
-    feederPipe.position.set(0, 0.34, 0);
-    parent.add(feederPipe);
-
-    var hangerXs = [-4.5, -1.5, 1.5, 4.5];
-    for (var fhi = 0; fhi < hangerXs.length; fhi++) {
-      var fhx = hangerXs[fhi];
-
-      var fTopClamp = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.07, 0.09), darkSteelMat);
-      fTopClamp.position.set(fhx, 2.96, 0);
-      parent.add(fTopClamp);
-
-      var fPulley = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.025, 12), panRedMat);
-      fPulley.rotation.x = Math.PI / 2;
-      fPulley.position.set(fhx, 2.90, 0);
-      parent.add(fPulley);
-
-      var fWire = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 2.56, 6), steelMat);
-      fWire.position.set(fhx, 1.62, 0);
-      parent.add(fWire);
-
-      var fPipeClamp = new THREE.Mesh(new THREE.CylinderGeometry(0.034, 0.034, 0.05, 10), darkSteelMat);
-      fPipeClamp.rotation.z = Math.PI / 2;
-      fPipeClamp.position.set(fhx, 0.34, 0);
-      parent.add(fPipeClamp);
-    }
-
-    var panCount = 9;
-    for (var i = 0; i < panCount; i++) {
-      var px = -4.2 + i * 1.05;
-      var panGroup = new THREE.Group();
-      panGroup.position.set(px, 0, 0);
-
-      var dish = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.17, 0.13, 0.06, 16),
-        panRedMat
-      );
-      dish.position.y = 0.05;
-      dish.castShadow = true;
-      dish.receiveShadow = true;
-      panGroup.add(dish);
-
-      var cone = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.05, 0.11, 0.24, 14),
-        panYellowMat
-      );
-      cone.position.y = 0.19;
-      panGroup.add(cone);
-
-      addContactShadow(panGroup, 0, 0, 0.22, 0.22, shadowTex, 0.35);
-      parent.add(panGroup);
-    }
-
-    // -------------------------------------------------------------------------
-    // Dua Jalur Pipa Minum Nipple Drinker (Layer 1: z = -1.05, Layer 2: z = +1.05)
-    // Saling terhubung di kedua ujung lewat pipa manifold melintang pada y = 0.48
-    // -------------------------------------------------------------------------
-    var drinkZs = [-1.05, 1.05];
-    var pipeLengthX = 9.74; // bentang x = -4.87 .. +4.87
-
-    for (var dzIdx = 0; dzIdx < drinkZs.length; dzIdx++) {
-      var dz = drinkZs[dzIdx];
-      var waterPipe = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.022, 0.022, pipeLengthX, 12),
-        pvcWhiteMat
-      );
-      waterPipe.rotation.z = Math.PI / 2;
-      waterPipe.position.set(0, 0.48, dz);
-      waterPipe.castShadow = true;
-      parent.add(waterPipe);
-
-      // Kawat & katrol penggantung vertikal dari balok gantung atap (y = 2.97)
-      for (var hi = 0; hi < hangerXs.length; hi++) {
-        var sx = hangerXs[hi];
-
-        var dTopClamp = new THREE.Mesh(new THREE.BoxGeometry(0.09, 0.075, 0.09), darkSteelMat);
-        dTopClamp.position.set(sx, 2.96, dz);
-        parent.add(dTopClamp);
-
-        var dPulley = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.025, 12), panRedMat);
-        dPulley.rotation.x = Math.PI / 2;
-        dPulley.position.set(sx, 2.90, dz);
-        parent.add(dPulley);
-
-        var hanger = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.006, 0.006, 2.42, 6),
+        var shade = new THREE.Mesh(
+          new THREE.ConeGeometry(0.15, 0.08, 16, 1, true),
           steelMat
         );
-        hanger.position.set(sx, 1.69, dz);
-        parent.add(hanger);
+        shade.position.set(lx, 2.66, lz);
+        coopGroup.add(shade);
 
-        var dPipeClamp = new THREE.Mesh(new THREE.BoxGeometry(0.06, 0.055, 0.055), panRedMat);
-        dPipeClamp.position.set(sx, 0.48, dz);
-        parent.add(dPipeClamp);
-      }
-
-      // Cangkir nipple merah kecil setiap 0.8 m
-      for (var nx = -4.4; nx <= 4.4; nx += 0.8) {
-        var cup = new THREE.Mesh(
-          new THREE.CylinderGeometry(0.024, 0.016, 0.025, 10),
-          panRedMat
-        );
-        cup.position.set(nx, 0.43, dz);
-        parent.add(cup);
+        var bulb = new THREE.Mesh(new THREE.SphereGeometry(0.055, 10, 10), bulbMat);
+        bulb.position.set(lx, 2.61, lz);
+        coopGroup.add(bulb);
       }
     }
 
-    // Pipa Header Penghubung (Manifold) antara Layer 1 (z = -1.05) & Layer 2 (z = +1.05)
-    // Dipasang pada x = +4.85 (sisi suplai tangki) dan x = -4.85 (sisi loop penyeimbang)
-    var headerXs = [-4.85, 4.85];
-    for (var hxi = 0; hxi < headerXs.length; hxi++) {
-      var hx = headerXs[hxi];
-
-      // Pipa melintang horizontal z = -1.05 .. +1.05 pada y = 0.48 (di atas pan feeder y = 0.34)
-      var crossHeader = new THREE.Mesh(
-        new THREE.CylinderGeometry(0.024, 0.024, 2.14, 12),
-        pvcWhiteMat
-      );
-      crossHeader.rotation.x = Math.PI / 2;
-      crossHeader.position.set(hx, 0.48, 0);
-      crossHeader.castShadow = true;
-      parent.add(crossHeader);
-
-      // Sambungan siku (PVC elbow fitting) di pertemuan jalur 1 & jalur 2
-      for (var ez = 0; ez < drinkZs.length; ez++) {
-        var elbow = new THREE.Mesh(
-          new THREE.SphereGeometry(0.036, 12, 10),
-          pvcFittingMat
-        );
-        elbow.position.set(hx, 0.48, drinkZs[ez]);
-        parent.add(elbow);
-      }
-
-      // Kawat penggantung tengah manifold (z = 0) agar terikat ke balok atap tengah y = 2.97
-      var midClamp = new THREE.Mesh(new THREE.BoxGeometry(0.08, 0.065, 0.08), darkSteelMat);
-      midClamp.position.set(hx, 2.96, 0);
-      parent.add(midClamp);
-
-      var midWire = new THREE.Mesh(new THREE.CylinderGeometry(0.006, 0.006, 2.48, 6), steelMat);
-      midWire.position.set(hx, 1.72, 0);
-      parent.add(midWire);
-
-      var midTee = new THREE.Mesh(new THREE.CylinderGeometry(0.032, 0.032, 0.07, 10), pvcFittingMat);
-      midTee.rotation.x = Math.PI / 2;
-      midTee.position.set(hx, 0.48, 0);
-      parent.add(midTee);
-    }
-
-    // Katup penguras (flush valve) di header ujung kiri (x = -4.85, z = 0)
-    var flushValve = new THREE.Mesh(
-      new THREE.BoxGeometry(0.07, 0.07, 0.07),
-      panRedMat
-    );
-    flushValve.position.set(-4.85, 0.48, 0);
-    parent.add(flushValve);
+    scene.add(coopGroup);
   }
 
   // ===========================================================================
@@ -930,29 +748,17 @@
     wLid.position.y = 1.59;
     waterGroup.add(wLid);
 
-    // Pipa outlet PVC + katup + riser vertikal + Tee fitting ke jalur minum 1 (z = -1.05, y = 0.48)
-    var wPipeOut = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.95, 10), pvcMat);
+    // Pipa outlet PVC pendek + katup; jalur utama ke 6 pipa nipple dibangun di buildLayerCages()
+    var wPipeOut = new THREE.Mesh(new THREE.CylinderGeometry(0.025, 0.025, 0.12, 10), pvcMat);
     wPipeOut.rotation.x = Math.PI / 2;
-    wPipeOut.position.set(0, 0.32, 0.48);
+    wPipeOut.position.set(0, 0.32, 0.52);
     waterGroup.add(wPipeOut);
-
-    var wPipeUp = new THREE.Mesh(new THREE.CylinderGeometry(0.024, 0.024, 0.18, 10), pvcMat);
-    wPipeUp.position.set(0, 0.40, 0.95);
-    waterGroup.add(wPipeUp);
-
-    var wTeeJoint = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.036, 0.036, 0.10, 12),
-      pvcFittingMat
-    );
-    wTeeJoint.rotation.z = Math.PI / 2;
-    wTeeJoint.position.set(0, 0.48, 0.95);
-    waterGroup.add(wTeeJoint);
 
     var wValve = new THREE.Mesh(
       new THREE.BoxGeometry(0.08, 0.06, 0.08),
       new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.4 })
     );
-    wValve.position.set(0, 0.32, 0.56);
+    wValve.position.set(0, 0.32, 0.50);
     waterGroup.add(wValve);
 
     eqGroup.add(waterGroup);
@@ -1015,11 +821,11 @@
     feedGroup.add(augerBoot);
 
     var augerPipe = new THREE.Mesh(
-      new THREE.CylinderGeometry(0.032, 0.032, 1.94, 10),
+      new THREE.CylinderGeometry(0.032, 0.032, 0.52, 10),
       standMat
     );
     augerPipe.rotation.x = Math.PI / 2;
-    augerPipe.position.set(0, 0.34, 1.03);
+    augerPipe.position.set(0, 0.34, 0.32);
     feedGroup.add(augerPipe);
 
     eqGroup.add(feedGroup);
@@ -1268,11 +1074,216 @@
   }
 
   // ===========================================================================
-  // PEMBANGUNAN ±26 AYAM BROILER MULTI-BAGIAN & PARTIKEL ALIRAN UDARA
+  // KANDANG BATERAI AYAM PETELUR (LAYER): 1 RUANG SANGKAR = 1 AYAM
+  //
+  // Susunan (sumbu X = panjang kandang, sumbu Z = lebar):
+  //   - 2 seksi (kiri & kanan lorong silang tempat sensor suhu/kelembapan)
+  //   - 2 baris back-to-back (baris depan menghadap +Z, baris belakang menghadap -Z)
+  //   - 3 tingkat, masing-masing 10 ruang per seksi
+  //   => 2 x 2 x 3 x 10 = 120 ruang sangkar, 120 ayam petelur
+  // Tiap ruang punya sekat kawat sendiri, lantai miring (telur menggelinding ke
+  // nampan depan), tempat pakan, dan nipple minum sendiri. Belt kotoran di bawah
+  // tiap tingkat. Ayam bergerak di tempat (makan, menoleh, bernapas); telur
+  // muncul, menggelinding ke nampan, lalu "dipanen" bergantian.
   // ===========================================================================
-  function buildChickens(scene, shadowTex) {
-    state.chickens = [];
-    var chickenCount = 26;
+  var CAGE = {
+    W: 0.38,                      // lebar satu ruang (sumbu X)
+    D: 0.50,                      // kedalaman satu ruang (sumbu Z)
+    H: 0.44,                      // tinggi bersih satu ruang
+    PER_SECTION: 10,              // ruang per seksi per tingkat
+    SECTION_X0: [-4.70, 0.90],    // tepi kiri tiap seksi (lorong silang x = -0.9 .. 0.9)
+    FLOORS: [0.22, 0.80, 1.38],   // tinggi lantai tiap tingkat
+    SPINE: 0.04,                  // jarak dinding punggung dari sumbu Z
+    FRONT: 0.54,                  // sisi depan ruang (jeruji)
+    TRAY_END: 0.80,               // ujung nampan telur
+    SLOPE: 0.125,                 // kemiringan lantai (turun per meter ke depan)
+    POST_Z: 0.88,                 // posisi tiang depan
+    FEED_Z: -1.42,                // jalur pakan/air dari tangki & hopper
+    FEED_Y: 2.20
+  };
+
+  var _cP = new THREE.Vector3();
+  var _cQ = new THREE.Quaternion();
+  var _cS = new THREE.Vector3();
+  var _cE = new THREE.Euler();
+
+  function composeM(m, x, y, z, rx, ry, rz, sx, sy, sz) {
+    _cP.set(x, y, z);
+    _cE.set(rx || 0, ry || 0, rz || 0);
+    _cQ.setFromEuler(_cE);
+    _cS.set(sx === undefined ? 1 : sx, sy === undefined ? 1 : sy, sz === undefined ? 1 : sz);
+    return m.compose(_cP, _cQ, _cS);
+  }
+
+  function cageFloorY(F, zAbs) {
+    return F + 0.05 - (zAbs - CAGE.SPINE) * CAGE.SLOPE;
+  }
+
+  function mulberry32(seed) {
+    return function () {
+      seed = (seed + 0x6D2B79F5) | 0;
+      var t = Math.imul(seed ^ (seed >>> 15), 1 | seed);
+      t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+    };
+  }
+
+  /**
+   * Menggabungkan banyak geometri (sudah diberi matriks) menjadi satu BufferGeometry.
+   * withColor=true menambahkan atribut warna per-vertex (dipakai ayam).
+   */
+  function mergeGeos(items, withColor) {
+    var geos = [];
+    var total = 0;
+    var i;
+    for (i = 0; i < items.length; i++) {
+      var g = items[i].geo.index ? items[i].geo.toNonIndexed() : items[i].geo.clone();
+      g.applyMatrix4(items[i].matrix);
+      geos.push(g);
+      total += g.attributes.position.count;
+    }
+    var pos = new Float32Array(total * 3);
+    var nor = new Float32Array(total * 3);
+    var uv = new Float32Array(total * 2);
+    var col = withColor ? new Float32Array(total * 3) : null;
+    var color = new THREE.Color();
+    var off = 0;
+    for (i = 0; i < geos.length; i++) {
+      var gi = geos[i];
+      var n = gi.attributes.position.count;
+      pos.set(gi.attributes.position.array, off * 3);
+      nor.set(gi.attributes.normal.array, off * 3);
+      if (gi.attributes.uv) uv.set(gi.attributes.uv.array, off * 2);
+      if (withColor) {
+        color.setHex(items[i].color);
+        for (var k = 0; k < n; k++) {
+          col[(off + k) * 3] = color.r;
+          col[(off + k) * 3 + 1] = color.g;
+          col[(off + k) * 3 + 2] = color.b;
+        }
+      }
+      off += n;
+      gi.dispose();
+    }
+    var out = new THREE.BufferGeometry();
+    out.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    out.setAttribute('normal', new THREE.BufferAttribute(nor, 3));
+    out.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    if (withColor) out.setAttribute('color', new THREE.BufferAttribute(col, 3));
+    out.computeBoundingSphere();
+    return out;
+  }
+
+  /**
+   * Batch statis: kumpulkan banyak potongan per-material, gabung jadi 1 mesh per material
+   * (ratusan batang rangka/sekat/nipple menjadi hanya beberapa draw call).
+   */
+  function createStaticBatch() {
+    var buckets = [];
+    return {
+      add: function (geo, mat, x, y, z, rx, ry, rz) {
+        var b = null;
+        for (var i = 0; i < buckets.length; i++) {
+          if (buckets[i].mat === mat) { b = buckets[i]; break; }
+        }
+        if (!b) {
+          b = { mat: mat, items: [] };
+          buckets.push(b);
+        }
+        b.items.push({ geo: geo, matrix: composeM(new THREE.Matrix4(), x, y, z, rx, ry, rz) });
+      },
+      flush: function (parent) {
+        for (var i = 0; i < buckets.length; i++) {
+          var b = buckets[i];
+          var mesh = new THREE.Mesh(mergeGeos(b.items, false), b.mat);
+          var isWire = !!(b.mat.userData && b.mat.userData.wire);
+          mesh.castShadow = !isWire;
+          mesh.receiveShadow = !isWire;
+          parent.add(mesh);
+        }
+      }
+    };
+  }
+
+  /**
+   * Tekstur kawat (jeruji) prosedural berupa DataTexture RGBA: warna kawat tetap di semua
+   * piksel, hanya alpha yang berubah -> mipmap tidak menggelapkan kawat dari kejauhan.
+   */
+  function createWireTexture(vertical, horizontal) {
+    var N = 64;
+    var data = new Uint8Array(N * N * 4);
+    var halfW = 1.5;
+    for (var y = 0; y < N; y++) {
+      for (var x = 0; x < N; x++) {
+        var dx = Math.min(x + 0.5, N - (x + 0.5));
+        var dy = Math.min(y + 0.5, N - (y + 0.5));
+        var aV = vertical ? Math.max(0, Math.min(1, halfW + 0.5 - dx)) : 0;
+        var aH = horizontal ? Math.max(0, Math.min(1, halfW + 0.5 - dy)) : 0;
+        var a = Math.max(aV, aH);
+        var idx = (y * N + x) * 4;
+        data[idx] = 226;
+        data[idx + 1] = 232;
+        data[idx + 2] = 240;
+        data[idx + 3] = Math.round(a * 255);
+      }
+    }
+    var tex = new THREE.DataTexture(data, N, N, THREE.RGBAFormat);
+    tex.wrapS = THREE.RepeatWrapping;
+    tex.wrapT = THREE.RepeatWrapping;
+    tex.magFilter = THREE.LinearFilter;
+    tex.minFilter = THREE.LinearMipmapLinearFilter;
+    tex.generateMipmaps = true;
+    tex.anisotropy = 8;
+    tex.needsUpdate = true;
+    return tex;
+  }
+
+  function createWireMaterial(tex) {
+    var mat = new THREE.MeshStandardMaterial({
+      map: tex,
+      color: 0xffffff,
+      transparent: true,
+      alphaTest: 0.03,
+      side: THREE.DoubleSide,
+      depthWrite: false,
+      roughness: 0.38,
+      metalness: 0.55
+    });
+    mat.userData = { wire: true };
+    return mat;
+  }
+
+  function createWirePlaneGeo(w, h, cell) {
+    var g = new THREE.PlaneGeometry(w, h);
+    var uv = g.attributes.uv;
+    for (var i = 0; i < uv.count; i++) {
+      uv.setXY(i, uv.getX(i) * (w / cell), uv.getY(i) * (h / cell));
+    }
+    return g;
+  }
+
+  /**
+   * Geometri ayam petelur (coklat) dalam dua bagian: badan (sayap, ekor, kaki) & kepala.
+   * Koordinat lokal: hadap +X, titik asal di lantai tepat di bawah pusat badan.
+   */
+  function buildHenGeometries() {
+    var C_BODY = 0xa44f1a;
+    var C_WING = 0x823912;
+    var C_TAIL = 0x3f2514;
+    var C_LEG = 0xe0a63c;
+    var C_RED = 0xd92424;
+    var C_BEAK = 0xf0b030;
+    var C_EYE = 0x0a0a0a;
+
+    var bodyItems = [];
+    var headItems = [];
+    function add(list, geo, color, x, y, z, rx, ry, rz, sx, sy, sz) {
+      list.push({
+        geo: geo,
+        color: color,
+        matrix: composeM(new THREE.Matrix4(), x, y, z, rx, ry, rz, sx, sy, sz)
+      });
+    }
 
     var bodyPts = [
       new THREE.Vector2(0.00, -0.15),
@@ -1286,130 +1297,428 @@
     var bodyGeo = new THREE.LatheGeometry(bodyPts, 14);
     bodyGeo.rotateZ(-Math.PI / 2);
     bodyGeo.scale(1.0, 0.88, 0.84);
+    add(bodyItems, bodyGeo, C_BODY, 0, 0.145, 0);
 
+    // Leher penghubung badan-kepala
+    add(bodyItems, new THREE.SphereGeometry(0.06, 10, 8), C_BODY, 0.105, 0.185, 0, 0, 0, 0, 1.0, 1.15, 0.9);
+
+    // Sayap kiri & kanan
     var wingGeo = new THREE.SphereGeometry(0.075, 8, 8);
     wingGeo.scale(1.35, 0.75, 0.35);
+    add(bodyItems, wingGeo, C_WING, -0.01, 0.15, 0.108, 0, 0.06, -0.06);
+    add(bodyItems, wingGeo, C_WING, -0.01, 0.15, -0.108, 0, -0.06, -0.06);
 
-    var headGeo = new THREE.SphereGeometry(0.056, 10, 10);
-    headGeo.scale(1.1, 1.05, 0.95);
+    // Ekor (3 helai bulu)
+    var tailGeo = new THREE.SphereGeometry(0.05, 8, 6);
+    add(bodyItems, tailGeo, C_TAIL, -0.185, 0.215, 0, 0, 0, 0.55, 1.5, 0.7, 0.28);
+    add(bodyItems, tailGeo, C_TAIL, -0.175, 0.205, 0.03, 0, 0.25, 0.5, 1.4, 0.65, 0.25);
+    add(bodyItems, tailGeo, C_TAIL, -0.175, 0.205, -0.03, 0, -0.25, 0.5, 1.4, 0.65, 0.25);
 
-    var combGeo = new THREE.BoxGeometry(0.055, 0.036, 0.014);
-    var wattleGeo = new THREE.SphereGeometry(0.016, 6, 6);
-    var beakGeo = new THREE.ConeGeometry(0.018, 0.048, 6);
+    // Kaki & cakar
     var legGeo = new THREE.CylinderGeometry(0.008, 0.008, 0.09, 6);
+    var footGeo = new THREE.BoxGeometry(0.05, 0.008, 0.03);
+    add(bodyItems, legGeo, C_LEG, 0.01, 0.045, 0.042);
+    add(bodyItems, legGeo, C_LEG, 0.01, 0.045, -0.042);
+    add(bodyItems, footGeo, C_LEG, 0.025, 0.004, 0.042);
+    add(bodyItems, footGeo, C_LEG, 0.025, 0.004, -0.042);
 
-    var featherMat = new THREE.MeshStandardMaterial({
-      color: 0xfefce8,
-      roughness: 0.78,
-      metalness: 0.0
-    });
-    var wingMat = new THREE.MeshStandardMaterial({
-      color: 0xfef9c3,
-      roughness: 0.82
-    });
-    var combMat = new THREE.MeshStandardMaterial({
-      color: 0xdc2626,
-      roughness: 0.45
-    });
-    var beakLegMat = new THREE.MeshStandardMaterial({
-      color: 0xf59e0b,
-      roughness: 0.5
-    });
+    // Kepala (koordinat relatif terhadap titik pangkal kepala)
+    var headGeo = new THREE.SphereGeometry(0.056, 10, 10);
+    add(headItems, headGeo, C_BODY, 0, 0, 0, 0, 0, 0, 1.1, 1.05, 0.95);
 
-    var obstacles = [
-      { x:  4.0, z: -2.0, r: 0.80 },
-      { x:  1.5, z: -2.0, r: 0.80 },
-      { x: -4.5, z: -2.0, r: 0.75 },
-      { x: -3.0, z:  1.8, r: 0.35 }
-    ];
+    var combGeo = new THREE.SphereGeometry(0.017, 8, 6);
+    add(headItems, combGeo, C_RED, -0.016, 0.060, 0, 0, 0, 0, 1.0, 1.4, 0.45);
+    add(headItems, combGeo, C_RED, 0.0, 0.067, 0, 0, 0, 0, 1.0, 1.5, 0.45);
+    add(headItems, combGeo, C_RED, 0.016, 0.058, 0, 0, 0, 0, 1.0, 1.3, 0.45);
 
-    function isClear(x, z) {
-      for (var k = 0; k < obstacles.length; k++) {
-        var dx = x - obstacles[k].x;
-        var dz = z - obstacles[k].z;
-        if (dx * dx + dz * dz < obstacles[k].r * obstacles[k].r) return false;
-      }
-      return true;
-    }
+    add(headItems, new THREE.SphereGeometry(0.016, 6, 6), C_RED, 0.032, -0.048, 0, 0, 0, 0, 0.8, 1.4, 0.7);
+    add(headItems, new THREE.ConeGeometry(0.018, 0.048, 6), C_BEAK, 0.072, -0.006, 0, 0, 0, -Math.PI / 2);
 
-    function pseudoPoint(seed) {
-      var x = (((seed * 9301 + 49297) % 233280) / 233280) * 10.4 - 5.2;
-      var z = (((seed * 4253 + 17321) % 233280) / 233280) * 3.8 - 1.9;
-      if (!isClear(x, z)) {
-        z = z < 0 ? Math.abs(z) * 0.65 : z;
-      }
-      return { x: x, z: z };
-    }
+    var eyeGeo = new THREE.SphereGeometry(0.008, 6, 6);
+    add(headItems, eyeGeo, C_EYE, 0.036, 0.014, 0.045);
+    add(headItems, eyeGeo, C_EYE, 0.036, 0.014, -0.045);
 
-    for (var i = 0; i < chickenCount; i++) {
-      var root = new THREE.Group();
-      addContactShadow(root, 0, 0, 0.18, 0.15, shadowTex, 0.34);
-
-      var rig = new THREE.Group();
-      root.add(rig);
-
-      var body = new THREE.Mesh(bodyGeo, featherMat);
-      body.position.set(0, 0.145, 0);
-      body.castShadow = true;
-      rig.add(body);
-
-      var wingL = new THREE.Mesh(wingGeo, wingMat);
-      wingL.position.set(-0.01, 0.15, 0.105);
-      rig.add(wingL);
-
-      var wingR = new THREE.Mesh(wingGeo, wingMat);
-      wingR.position.set(-0.01, 0.15, -0.105);
-      rig.add(wingR);
-
-      var headGroup = new THREE.Group();
-      headGroup.position.set(0.13, 0.21, 0);
-
-      var head = new THREE.Mesh(headGeo, featherMat);
-      headGroup.add(head);
-
-      var comb = new THREE.Mesh(combGeo, combMat);
-      comb.position.set(0.0, 0.062, 0);
-      headGroup.add(comb);
-
-      var wattle = new THREE.Mesh(wattleGeo, combMat);
-      wattle.position.set(0.032, -0.048, 0);
-      headGroup.add(wattle);
-
-      var beak = new THREE.Mesh(beakGeo, beakLegMat);
-      beak.rotation.z = -Math.PI / 2;
-      beak.position.set(0.072, -0.006, 0);
-      headGroup.add(beak);
-
-      rig.add(headGroup);
-
-      var legL = new THREE.Mesh(legGeo, beakLegMat);
-      legL.position.set(0.01, 0.045, 0.042);
-      rig.add(legL);
-
-      var legR = new THREE.Mesh(legGeo, beakLegMat);
-      legR.position.set(0.01, 0.045, -0.042);
-      rig.add(legR);
-
-      var p0 = pseudoPoint(i + 1);
-      var p1 = pseudoPoint(i + 41);
-      root.position.set(p0.x, 0, p0.z);
-      root.rotation.y = Math.atan2(-(p1.z - p0.z), p1.x - p0.x);
-
-      scene.add(root);
-
-      state.chickens.push({
-        root: root,
-        rig: rig,
-        headGroup: headGroup,
-        targetX: p1.x,
-        targetZ: p1.z,
-        speed: 0.20 + (i % 5) * 0.04,
-        phase: i * 1.15,
-        pauseTimer: (i % 4) * 0.7
-      });
-    }
+    return {
+      body: mergeGeos(bodyItems, true),
+      head: mergeGeos(headItems, true)
+    };
   }
 
+  function buildLayerCages(scene, shadowTex) {
+    var C = CAGE;
+    var group = new THREE.Group();
+    group.name = 'LayerCages';
+    var batch = createStaticBatch();
+
+    var SEC_LEN = C.W * C.PER_SECTION;
+    var slopeAng = Math.atan(C.SLOPE);
+    var slopeLen = (C.TRAY_END - C.SPINE) / Math.cos(slopeAng);
+    var rows = [1, -1];
+
+    // ---- Material ----
+    var galv = new THREE.MeshStandardMaterial({ color: 0xaeb8c4, roughness: 0.34, metalness: 0.82 });
+    var darkM = new THREE.MeshStandardMaterial({ color: 0x475569, roughness: 0.4, metalness: 0.75 });
+    var beltM = new THREE.MeshStandardMaterial({ color: 0x4a4038, roughness: 0.95, metalness: 0.0 });
+    var troughM = new THREE.MeshStandardMaterial({ color: 0x9aa6b4, roughness: 0.4, metalness: 0.7 });
+    var feedM = new THREE.MeshStandardMaterial({ color: 0xc9a366, roughness: 0.95, metalness: 0.0 });
+    var pvcM = new THREE.MeshStandardMaterial({ color: 0xe8edf3, roughness: 0.35, metalness: 0.08 });
+    var nippleM = new THREE.MeshStandardMaterial({ color: 0xdc2626, roughness: 0.45 });
+    var feedPipeM = new THREE.MeshStandardMaterial({ color: 0xd4a017, roughness: 0.4, metalness: 0.5 });
+    var dividerM = new THREE.MeshStandardMaterial({ color: 0xcfd6df, roughness: 0.5, metalness: 0.2 });
+    var gridM = createWireMaterial(createWireTexture(true, true));
+    var barsM = createWireMaterial(createWireTexture(true, false));
+    var CELL = 0.05;
+
+    // ---- Geometri bersama ----
+    var postGeo = new THREE.BoxGeometry(0.045, 1.9, 0.045);
+    var armGeo = new THREE.BoxGeometry(0.04, 0.03, C.POST_Z * 2);
+    var railGeo = new THREE.BoxGeometry(SEC_LEN, 0.03, 0.03);
+    var topRailGeo = new THREE.BoxGeometry(SEC_LEN, 0.04, 0.04);
+    var topTieGeo = new THREE.BoxGeometry(0.04, 0.04, C.POST_Z * 2);
+    var floorGeo = createWirePlaneGeo(SEC_LEN, slopeLen, CELL);
+    var roofGeo = createWirePlaneGeo(SEC_LEN, C.FRONT - C.SPINE, CELL);
+    var wallGeo = createWirePlaneGeo(SEC_LEN, C.H, CELL);
+    var partGeo = createWirePlaneGeo(C.D, 0.50, CELL);
+    var beltGeo = new THREE.BoxGeometry(SEC_LEN + 0.10, 0.02, 0.60);
+    var tBottomGeo = new THREE.BoxGeometry(SEC_LEN, 0.012, 0.11);
+    var tOuterGeo = new THREE.BoxGeometry(SEC_LEN, 0.09, 0.012);
+    var tInnerGeo = new THREE.BoxGeometry(SEC_LEN, 0.07, 0.012);
+    var tCapGeo = new THREE.BoxGeometry(0.012, 0.09, 0.11);
+    var feedFillGeo = new THREE.BoxGeometry(SEC_LEN - 0.04, 0.03, 0.085);
+    var lipGeo = new THREE.BoxGeometry(SEC_LEN, 0.035, 0.014);
+    var divGeo = new THREE.BoxGeometry(0.008, 0.045, C.TRAY_END - C.FRONT);
+    var nippleGeo = new THREE.CylinderGeometry(0.006, 0.006, 0.05, 6);
+
+    var HALF_PI = Math.PI / 2;
+
+    // ---- Seksi, tingkat, baris ----
+    for (var si = 0; si < C.SECTION_X0.length; si++) {
+      var x0 = C.SECTION_X0[si];
+      var xc = x0 + SEC_LEN / 2;
+
+      // Tiang tegak (tengah/dinding punggung & depan kedua baris), rail atas & lengan penopang
+      for (var pj = 0; pj < 3; pj++) {
+        var px = x0 + pj * (SEC_LEN / 2);
+        batch.add(postGeo, galv, px, 0.95, 0);
+        batch.add(postGeo, galv, px, 0.95, C.POST_Z);
+        batch.add(postGeo, galv, px, 0.95, -C.POST_Z);
+        batch.add(topTieGeo, galv, px, 1.88, 0);
+        for (var ta = 0; ta < C.FLOORS.length; ta++) {
+          batch.add(armGeo, darkM, px, C.FLOORS[ta] - 0.09, 0);
+        }
+      }
+      batch.add(topRailGeo, galv, xc, 1.88, 0);
+      batch.add(topRailGeo, galv, xc, 1.88, C.POST_Z);
+      batch.add(topRailGeo, galv, xc, 1.88, -C.POST_Z);
+
+      for (var ti = 0; ti < C.FLOORS.length; ti++) {
+        var F = C.FLOORS[ti];
+
+        batch.add(railGeo, darkM, xc, F - 0.09, C.POST_Z);
+        batch.add(railGeo, darkM, xc, F - 0.09, -C.POST_Z);
+
+        for (var ri = 0; ri < rows.length; ri++) {
+          var s = rows[ri];
+
+          // Lantai kawat miring (telur menggelinding ke nampan depan)
+          batch.add(floorGeo, gridM, xc, F + 0.0025, s * ((C.SPINE + C.TRAY_END) / 2), -HALF_PI + s * slopeAng, 0, 0);
+          // Atap ruang
+          batch.add(roofGeo, gridM, xc, F + C.H, s * ((C.SPINE + C.FRONT) / 2), -HALF_PI, 0, 0);
+          // Dinding punggung (kawat) & sisi depan (jeruji vertikal)
+          batch.add(wallGeo, gridM, xc, F + C.H / 2, s * C.SPINE, 0, 0, 0);
+          batch.add(wallGeo, barsM, xc, F + C.H / 2, s * C.FRONT, 0, 0, 0);
+          // Belt kotoran di bawah lantai
+          batch.add(beltGeo, beltM, xc, F - 0.065, s * 0.34);
+
+          // Tempat pakan memanjang + pakan
+          batch.add(tBottomGeo, troughM, xc, F + 0.045, s * 0.615);
+          batch.add(tOuterGeo, troughM, xc, F + 0.085, s * 0.67);
+          batch.add(tInnerGeo, troughM, xc, F + 0.075, s * 0.56);
+          batch.add(tCapGeo, troughM, x0, F + 0.085, s * 0.615);
+          batch.add(tCapGeo, troughM, x0 + SEC_LEN, F + 0.085, s * 0.615);
+          batch.add(feedFillGeo, feedM, xc, F + 0.066, s * 0.615);
+
+          // Lip nampan telur
+          batch.add(lipGeo, dividerM, xc, cageFloorY(F, C.TRAY_END) + 0.0175, s * C.TRAY_END);
+
+          // Sekat antar ruang (kawat) + sekat jalur telur
+          for (var ci = 0; ci <= C.PER_SECTION; ci++) {
+            var sx = x0 + ci * C.W;
+            batch.add(partGeo, gridM, sx, F + 0.19, s * ((C.SPINE + C.FRONT) / 2), 0, HALF_PI, 0);
+            batch.add(divGeo, dividerM, sx, cageFloorY(F, (C.FRONT + C.TRAY_END) / 2) + 0.0225,
+              s * ((C.FRONT + C.TRAY_END) / 2), s * slopeAng, 0, 0);
+          }
+
+          // Nipple minum (1 per ruang)
+          for (var ni = 0; ni < C.PER_SECTION; ni++) {
+            batch.add(nippleGeo, nippleM, x0 + (ni + 0.5) * C.W, F + 0.355, s * 0.18);
+          }
+        }
+      }
+    }
+
+    // ---- Jalur pipa minum: 6 jalur (3 tingkat x 2 baris) tersambung ke tangki air ----
+    var waterX0 = -4.80;
+    var waterX1 = 4.95;
+    var waterLen = waterX1 - waterX0;
+    var waterLineGeo = new THREE.CylinderGeometry(0.011, 0.011, waterLen, 8);
+    var risGeo = new THREE.CylinderGeometry(0.016, 0.016, 1.50, 8);
+    var elbowGeo = new THREE.SphereGeometry(0.024, 10, 8);
+    var capGeo = new THREE.SphereGeometry(0.014, 8, 6);
+    for (var wr = 0; wr < rows.length; wr++) {
+      var ws = rows[wr];
+      batch.add(risGeo, pvcM, waterX1, 1.07, ws * 0.18);
+      batch.add(elbowGeo, pvcM, waterX1, 0.32, ws * 0.18);
+      for (var wt = 0; wt < C.FLOORS.length; wt++) {
+        var wy = C.FLOORS[wt] + 0.39;
+        batch.add(waterLineGeo, pvcM, (waterX0 + waterX1) / 2, wy, ws * 0.18, 0, 0, HALF_PI);
+        batch.add(elbowGeo, pvcM, waterX1, wy, ws * 0.18);
+        batch.add(capGeo, pvcM, waterX0, wy, ws * 0.18);
+      }
+    }
+    // Pipa dari tangki air (4.0, -2.0) -> sepanjang x -> sepanjang z -> riser
+    batch.add(new THREE.CylinderGeometry(0.02, 0.02, waterX1 - 4.0, 8), pvcM, (4.0 + waterX1) / 2, 0.32, C.FEED_Z, 0, 0, HALF_PI);
+    batch.add(new THREE.CylinderGeometry(0.02, 0.02, 0.18 - C.FEED_Z, 8), pvcM, waterX1, 0.32, (C.FEED_Z + 0.18) / 2, HALF_PI, 0, 0);
+    batch.add(elbowGeo, pvcM, 4.0, 0.32, C.FEED_Z);
+    batch.add(elbowGeo, pvcM, waterX1, 0.32, C.FEED_Z);
+    batch.add(elbowGeo, pvcM, waterX1, 0.32, -0.18);
+
+    // ---- Jalur pakan: hopper (1.5, -2.0) -> pipa utama di atas -> turun ke tiap tempat pakan ----
+    var fz = C.FEED_Z;
+    var fy = C.FEED_Y;
+    var feedX = 4.82;
+    var feedMainLen = feedX * 2;
+    var fRiserGeo = new THREE.CylinderGeometry(0.03, 0.03, fy - 0.34, 10);
+    var fMainGeo = new THREE.CylinderGeometry(0.03, 0.03, feedMainLen, 10);
+    var fElbowGeo = new THREE.SphereGeometry(0.04, 10, 8);
+    var fCrossLen = 0.615 - fz;
+    var fCrossGeo = new THREE.CylinderGeometry(0.03, 0.03, fCrossLen, 10);
+    var fDropGeo = new THREE.CylinderGeometry(0.025, 0.025, fy - 0.27, 8);
+    var fStubGeo = new THREE.CylinderGeometry(0.02, 0.02, 0.14, 8);
+
+    batch.add(fRiserGeo, feedPipeM, 1.5, 0.34 + (fy - 0.34) / 2, fz);
+    batch.add(fElbowGeo, feedPipeM, 1.5, 0.34, fz);
+    batch.add(fElbowGeo, feedPipeM, 1.5, fy, fz);
+    batch.add(fMainGeo, feedPipeM, 0, fy, fz, 0, 0, HALF_PI);
+
+    for (var fe = -1; fe <= 1; fe += 2) {
+      var ex = fe * feedX;
+      batch.add(fCrossGeo, feedPipeM, ex, fy, (fz + 0.615) / 2, HALF_PI, 0, 0);
+      batch.add(fElbowGeo, feedPipeM, ex, fy, fz);
+      batch.add(fElbowGeo, feedPipeM, ex, fy, 0.615);
+      batch.add(fElbowGeo, feedPipeM, ex, fy, -0.615);
+      for (var fr = 0; fr < rows.length; fr++) {
+        var dz = rows[fr] * 0.615;
+        batch.add(fDropGeo, feedPipeM, ex, 0.27 + (fy - 0.27) / 2, dz);
+        for (var ft = 0; ft < C.FLOORS.length; ft++) {
+          batch.add(fStubGeo, feedPipeM, fe * (feedX - 0.07), C.FLOORS[ft] + 0.075, dz, 0, 0, HALF_PI);
+        }
+      }
+    }
+
+    batch.flush(group);
+
+    // ---- Ayam & telur (InstancedMesh: 1 ruang = 1 ayam) ----
+    var total = C.SECTION_X0.length * C.FLOORS.length * rows.length * C.PER_SECTION;
+    var rng = mulberry32(20261210);
+    var henGeos = buildHenGeometries();
+    var henMat = new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.85, metalness: 0.0 });
+    var bodyMesh = new THREE.InstancedMesh(henGeos.body, henMat, total);
+    var headMesh = new THREE.InstancedMesh(henGeos.head, henMat, total);
+    var eggMesh = new THREE.InstancedMesh(
+      new THREE.SphereGeometry(1, 12, 10),
+      new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.55, metalness: 0.0 }),
+      total
+    );
+    bodyMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    headMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    eggMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+    bodyMesh.castShadow = true;
+    headMesh.castShadow = true;
+    eggMesh.castShadow = true;
+    bodyMesh.receiveShadow = true;
+    headMesh.receiveShadow = true;
+    eggMesh.receiveShadow = true;
+    // Bounding sphere InstancedMesh hanya mengikuti geometri dasar -> matikan frustum culling
+    bodyMesh.frustumCulled = false;
+    headMesh.frustumCulled = false;
+    eggMesh.frustumCulled = false;
+
+    var tints = [0xffffff, 0xf2e6da, 0xe6d3c0, 0xfff0e0, 0xdcc4ab, 0xf7ebe0];
+    var eggTints = [0xd9a77a, 0xc58d5a, 0xe8c9a0, 0xcf9a68];
+    var tintColor = new THREE.Color();
+    var hens = [];
+    var yAxis = new THREE.Vector3(0, 1, 0);
+    var zAxis = new THREE.Vector3(0, 0, 1);
+    var idx = 0;
+
+    for (var s1 = 0; s1 < C.SECTION_X0.length; s1++) {
+      for (var t1 = 0; t1 < C.FLOORS.length; t1++) {
+        for (var r1 = 0; r1 < rows.length; r1++) {
+          for (var c1 = 0; c1 < C.PER_SECTION; c1++) {
+            var side = rows[r1];
+            var Fh = C.FLOORS[t1];
+            var jitterX = (rng() - 0.5) * 0.05;
+            var jitterYaw = (rng() - 0.5) * 0.22;
+            var hz = side * 0.295;
+
+            var q = new THREE.Quaternion().setFromAxisAngle(yAxis, (side > 0 ? -HALF_PI : HALF_PI) + jitterYaw);
+            q.multiply(new THREE.Quaternion().setFromAxisAngle(zAxis, -slopeAng));
+
+            var eggPeriod = 55 + rng() * 95;
+            hens.push({
+              x: C.SECTION_X0[s1] + (c1 + 0.5) * C.W + jitterX,
+              y: cageFloorY(Fh, Math.abs(hz)),
+              z: hz,
+              F: Fh,
+              side: side,
+              quat: q,
+              phase: rng() * Math.PI * 2,
+              rate: 1 / (10 + rng() * 10),
+              phase2: rng(),
+              feedFrac: 0.32 + rng() * 0.2,
+              peckHz: 1.7 + rng() * 1.0,
+              eggPeriod: eggPeriod,
+              eggOffset: rng() * eggPeriod,
+              eggDx: (rng() - 0.5) * 0.16,
+              eggRoll: rng() * 6.28
+            });
+
+            tintColor.setHex(tints[Math.floor(rng() * tints.length)]);
+            bodyMesh.setColorAt(idx, tintColor);
+            headMesh.setColorAt(idx, tintColor);
+            tintColor.setHex(eggTints[Math.floor(rng() * eggTints.length)]);
+            eggMesh.setColorAt(idx, tintColor);
+            idx++;
+          }
+        }
+      }
+    }
+    bodyMesh.instanceColor.needsUpdate = true;
+    headMesh.instanceColor.needsUpdate = true;
+    eggMesh.instanceColor.needsUpdate = true;
+
+    group.add(bodyMesh);
+    group.add(headMesh);
+    group.add(eggMesh);
+    scene.add(group);
+
+    state.hens = hens;
+    state.henBodyMesh = bodyMesh;
+    state.henHeadMesh = headMesh;
+    state.eggMesh = eggMesh;
+    state.henStress = 0;
+    state.cageStats = {
+      sections: C.SECTION_X0.length,
+      tiers: C.FLOORS.length,
+      rows: rows.length,
+      perSection: C.PER_SECTION,
+      cages: total,
+      hens: total
+    };
+    updateHens(0, 0);
+  }
+
+  // Matriks sementara untuk animasi ayam (hindari alokasi per frame)
+  var _hPos = new THREE.Vector3();
+  var _hScale = new THREE.Vector3();
+  var _hOne = new THREE.Vector3(1, 1, 1);
+  var _hRigM = new THREE.Matrix4();
+  var _hBodyM = new THREE.Matrix4();
+  var _hHeadLocal = new THREE.Matrix4();
+  var _hHeadM = new THREE.Matrix4();
+  var _hHeadQ = new THREE.Quaternion();
+  var _hHeadE = new THREE.Euler();
+  var _hEggM = new THREE.Matrix4();
+  var _hEggQ = new THREE.Quaternion();
+  var _hEggE = new THREE.Euler();
+
+  function clamp01(v) { return v < 0 ? 0 : (v > 1 ? 1 : v); }
+
+  /**
+   * Animasi ayam petelur: bernapas, makan (mematuk), menoleh; siklus telur
+   * (muncul -> menggelinding ke nampan -> dipanen). Suhu warning/critical membuat
+   * ayam terengah-engah (napas lebih cepat & kepala bergetar).
+   */
+  function updateHens(delta, elapsed) {
+    var hens = state.hens;
+    if (!hens || !hens.length || !state.henBodyMesh) return;
+
+    var tStatus = state.sensorStatuses.temperature;
+    var targetStress = tStatus === 'critical' ? 1 : (tStatus === 'warning' ? 0.5 : 0);
+    state.henStress += (targetStress - state.henStress) * Math.min(1, delta * 1.5);
+    var stress = state.henStress;
+
+    var t = elapsed;
+    var EGG_HOLD = 14;
+    var EGG_START_Z = 0.20;
+    var EGG_REST_Z = 0.745;
+
+    for (var i = 0; i < hens.length; i++) {
+      var h = hens[i];
+
+      // --- Napas ---
+      var br = Math.sin(t * (1.7 + stress * 9.0) + h.phase);
+      var by = 1 + br * (0.010 + stress * 0.022);
+      _hPos.set(h.x, h.y + br * 0.0015 * (1 + stress * 3), h.z);
+      _hScale.set(1, by, 1);
+      _hBodyM.compose(_hPos, h.quat, _hScale);
+      _hRigM.compose(_hPos, h.quat, _hOne);
+      state.henBodyMesh.setMatrixAt(i, _hBodyM);
+
+      // --- Kepala: makan (mematuk) vs diam/menoleh ---
+      var cyc = (t * h.rate + h.phase2) % 1;
+      var feedEnv = clamp01(cyc / 0.06) * clamp01((h.feedFrac - cyc) / 0.06);
+      var pk = Math.max(0, Math.sin(t * h.peckHz * 6.2832 + h.phase));
+      pk = pk * pk * feedEnv * (1 - stress * 0.6);
+      var look = Math.sin(t * 0.6 + h.phase * 1.7) * 0.5 * (1 - feedEnv);
+      look += Math.sin(t * 17 + h.phase) * 0.10 * stress;
+      var bob = Math.sin(t * 2.1 + h.phase) * 0.004 * (1 - feedEnv);
+
+      _hHeadE.set(0, look, -(pk * 0.8) - 0.04 * (1 - feedEnv) * Math.sin(t * 1.3 + h.phase), 'YZX');
+      _hHeadQ.setFromEuler(_hHeadE);
+      _hPos.set(0.13 + pk * 0.09, 0.21 - pk * 0.10 + bob + br * 0.002, 0);
+      _hHeadLocal.compose(_hPos, _hHeadQ, _hOne);
+      _hHeadM.multiplyMatrices(_hRigM, _hHeadLocal);
+      state.henHeadMesh.setMatrixAt(i, _hHeadM);
+
+      // --- Telur ---
+      var ph = (t + h.eggOffset) % h.eggPeriod;
+      var eScale = 0;
+      var f = 0;
+      if (ph < 0.7) {
+        eScale = ph / 0.7;
+        f = 0;
+      } else if (ph < 3.2) {
+        var u = (ph - 0.7) / 2.5;
+        f = u * u;
+        eScale = 1;
+      } else if (ph < 3.2 + EGG_HOLD) {
+        f = 1;
+        eScale = 1;
+      } else if (ph < 3.2 + EGG_HOLD + 0.5) {
+        f = 1;
+        eScale = 1 - (ph - 3.2 - EGG_HOLD) / 0.5;
+      }
+      var ez = EGG_START_Z + (EGG_REST_Z - EGG_START_Z) * f;
+      var ey = cageFloorY(h.F, ez) + 0.024 * eScale;
+      _hPos.set(h.x + h.eggDx, ey, h.side * ez);
+      _hEggE.set(h.eggRoll + h.side * f * 9.0, 0, 0);
+      _hEggQ.setFromEuler(_hEggE);
+      var es = eScale < 0.001 ? 0.0001 : eScale;
+      _hScale.set(0.024 * es, 0.026 * es, 0.032 * es);
+      _hEggM.compose(_hPos, _hEggQ, _hScale);
+      state.eggMesh.setMatrixAt(i, _hEggM);
+    }
+
+    state.henBodyMesh.instanceMatrix.needsUpdate = true;
+    state.henHeadMesh.instanceMatrix.needsUpdate = true;
+    state.eggMesh.instanceMatrix.needsUpdate = true;
+  }
+
+  // ===========================================================================
+  // PARTIKEL ALIRAN UDARA TUNNEL VENTILATION
+  // ===========================================================================
   /**
    * Partikel aliran udara halus dari ventilasi inlet (-X) menuju exhaust fan (+X)
    */
@@ -1466,26 +1775,32 @@
         emissive: colorHex,
         emissiveIntensity: 0.9,
         roughness: 0.2,
-        metalness: 0.1
+        metalness: 0.1,
+        depthTest: false
       });
       var coreMesh = new THREE.Mesh(coreGeo, coreMat);
+      coreMesh.renderOrder = 20;
       group.add(coreMesh);
 
       var ringMat = new THREE.MeshBasicMaterial({
         color: colorHex,
         transparent: true,
-        opacity: 0.75
+        opacity: 0.75,
+        depthTest: false
       });
       var ringMesh = new THREE.Mesh(ringGeo, ringMat);
+      ringMesh.renderOrder = 21;
       group.add(ringMesh);
 
       var haloMat = new THREE.MeshBasicMaterial({
         color: colorHex,
         transparent: true,
         opacity: 0.24,
-        depthWrite: false
+        depthWrite: false,
+        depthTest: false
       });
       var haloMesh = new THREE.Mesh(haloGeo, haloMat);
+      haloMesh.renderOrder = 19;
       group.add(haloMesh);
 
       scene.add(group);
@@ -1718,45 +2033,7 @@
       }
     }
 
-    for (var c = 0; c < state.chickens.length; c++) {
-      var ch = state.chickens[c];
-      if (ch.pauseTimer > 0) {
-        ch.pauseTimer -= delta;
-        ch.rig.rotation.x = 0;
-        var peck = Math.max(0, Math.sin(elapsed * 8.5 + ch.phase));
-        ch.headGroup.rotation.z = -peck * 0.45;
-        ch.headGroup.position.y = 0.21 - peck * 0.04;
-        continue;
-      }
-
-      ch.headGroup.rotation.z = Math.sin(elapsed * 11 + ch.phase) * 0.08;
-      ch.headGroup.position.y = 0.21;
-
-      var dx = ch.targetX - ch.root.position.x;
-      var dz = ch.targetZ - ch.root.position.z;
-      var dist = Math.sqrt(dx * dx + dz * dz);
-
-      if (dist < 0.14) {
-        ch.targetX = (Math.random() * 10.2) - 5.1;
-        ch.targetZ = (Math.random() * 3.6) - 1.8;
-        if (ch.targetZ < -1.15 && (ch.targetX > 0.6 || ch.targetX < -3.6)) {
-          ch.targetZ = 0.35 + Math.random() * 1.4;
-        }
-        ch.pauseTimer = 0.9 + Math.random() * 2.4;
-      } else {
-        var desiredYaw = Math.atan2(-dz, dx);
-        var diffYaw = desiredYaw - ch.root.rotation.y;
-        while (diffYaw > Math.PI) diffYaw -= Math.PI * 2;
-        while (diffYaw < -Math.PI) diffYaw += Math.PI * 2;
-        ch.root.rotation.y += diffYaw * Math.min(1, delta * 4.2);
-
-        var step = Math.min(dist, ch.speed * delta);
-        ch.root.position.x += (dx / dist) * step;
-        ch.root.position.z += (dz / dist) * step;
-        ch.rig.rotation.x = Math.sin(elapsed * 12 + ch.phase) * 0.07;
-        ch.rig.position.y = Math.abs(Math.sin(elapsed * 12 + ch.phase)) * 0.012;
-      }
-    }
+    updateHens(delta, elapsed);
   }
 
   function animate() {
@@ -1846,8 +2123,8 @@
       var dirLight = new THREE.DirectionalLight(0xfff7ed, 0.95);
       dirLight.position.set(7.5, 13.5, 8.5);
       dirLight.castShadow = true;
-      dirLight.shadow.mapSize.width = 1024;
-      dirLight.shadow.mapSize.height = 1024;
+      dirLight.shadow.mapSize.width = 2048;
+      dirLight.shadow.mapSize.height = 2048;
       dirLight.shadow.camera.near = 2;
       dirLight.shadow.camera.far = 32;
       dirLight.shadow.camera.left = -8;
@@ -1893,7 +2170,7 @@
       var shadowTex = createSoftRadialTexture('rgba(15,23,42,0.52)', 'rgba(15,23,42,0)');
       buildCoopStructure(scene, shadowTex);
       buildEquipmentAndSensors(scene, shadowTex);
-      buildChickens(scene, shadowTex);
+      buildLayerCages(scene, shadowTex);
       buildAirflowParticles(scene);
       buildAnchorMarkers(scene);
 
@@ -2033,6 +2310,21 @@
       state.camera.updateProjectionMatrix();
       state.renderer.setPixelRatio(Math.min(global.devicePixelRatio || 1, 2));
       state.renderer.setSize(width, height, false);
+    },
+
+    getCageInfo: function () {
+      return state.cageStats ? JSON.parse(JSON.stringify(state.cageStats)) : null;
+    },
+
+    // Helper pengembangan: atur kamera langsung (theta, phi, radius, target [x,y,z])
+    _setView: function (v) {
+      v = v || {};
+      var o = state.orbit;
+      if (isFinite(v.theta)) { o.theta = o.targetTheta = v.theta; }
+      if (isFinite(v.phi)) { o.phi = o.targetPhi = v.phi; }
+      if (isFinite(v.radius)) { o.radius = o.targetRadius = v.radius; }
+      if (v.target && o.target) { o.target.set(v.target[0], v.target[1], v.target[2]); }
+      updateCameraTransform(0.016);
     },
 
     _demo: function (intervalMs) {
